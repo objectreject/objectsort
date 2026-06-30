@@ -1884,16 +1884,21 @@ function renderUnstreamableDetail(type) {
   const hasArt = type === 'unavailable';
   let items = tracks.filter(t => type === 'unavailable' ? unavailableIds.has(t.id) : takenDownIds.has(t.id));
 
+  const sortWithEmpties = (arr, key, dir) => {
+    return [...arr].sort((a, b) => {
+      const av = (a[key] || '').trim(), bv = (b[key] || '').trim();
+      if (!av && !bv) return 0;
+      if (!av) return 1;
+      if (!bv) return -1;
+      const cmp = av.localeCompare(bv);
+      return dir === 1 ? cmp : -cmp;
+    });
+  };
+
   if (_uSort.col === 'artist' && _uSort.dir > 0) {
-    items = [...items].sort((a, b) => {
-      const cmp = a.artist.localeCompare(b.artist);
-      return _uSort.dir === 1 ? cmp : -cmp;
-    });
+    items = sortWithEmpties(items, 'artist', _uSort.dir);
   } else if (_uSort.col === 'album' && _uSort.dir > 0) {
-    items = [...items].sort((a, b) => {
-      const cmp = (a.album || '').localeCompare(b.album || '');
-      return _uSort.dir === 1 ? cmp : -cmp;
-    });
+    items = sortWithEmpties(items, 'album', _uSort.dir);
   } else if (_uSort.col === 'added' && _uSort.dir > 0) {
     items = [...items].sort((a, b) => {
       const cmp = (a.addedAt || '').localeCompare(b.addedAt || '');
