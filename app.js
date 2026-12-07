@@ -174,6 +174,10 @@ async function generatePKCE() {
 }
 
 async function startAuth() {
+  try { await _startAuth(); } catch (e) { alert('Could not connect to Spotify: ' + e.message); }
+}
+
+async function _startAuth() {
   const { verifier, challenge } = await generatePKCE();
   localStorage.setItem('objectsort_pkce_verifier', verifier);
   const redirectUri = location.origin + location.pathname;
