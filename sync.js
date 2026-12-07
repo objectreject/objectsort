@@ -1,9 +1,8 @@
-// ── CLOUD SYNC (Supabase) ──
+// ── CLOUD SAVE (Supabase) ──
+// When signed in, the cloud is the source of truth. Each song and genre is its own row,
+// and only rows that changed on this device are written, so devices never overwrite each other wholesale.
 const SUPABASE_URL = 'https://iwwhzokdfsfrrmetdtjs.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_XLLeJN_KZmJU1MUSNh-s_Q_g6TyUYH2';
-const K_SYNC_HASH = 'objectsort_sync_hash';
-const K_SYNC_REMOTE_AT = 'objectsort_sync_remote_at';
-const K_LOCAL_CHANGED = 'objectsort_local_changed_at';
 
 let sb = null;
 try {
@@ -14,179 +13,163 @@ try {
 } catch (e) { console.warn('[sync] unavailable:', e); }
 
 let syncUser = null;
+let _snap = null;          // what the cloud holds, as last loaded or written by this device
 let _syncTimer = null;
 let _pushing = false;
 let _pushAgain = false;
 let _applyingRemote = false;
+let _editSeq = 0;
+let _lastPull = 0;
 let _syncState = 'off';
 let _syncDetail = '';
 
-function hashStr(s) {
-  let h = 5381;
-  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
-  return String(h);
+function trackEntry(id) {
+  return { tags: tags[id] || [], meta: trackMeta[id] || {}, flagged: flagged.has(id), removed: removedIds.has(id) };
 }
 
-function syncPayload() {
-  return {
-    genres, tags, genreMappings, trackMeta,
-    flagged: [...flagged], removed: [...removedIds],
-    unavailable: [...unavailableIds], takenDown: [...takenDownIds]
-  };
+function takeSnapshot() {
+  const ids = new Set([...Object.keys(tags), ...Object.keys(trackMeta), ...flagged, ...removedIds]);
+  const t = new Map();
+  ids.forEach(id => t.set(id, JSON.stringify(trackEntry(id))));
+  const g = new Map();
+  genres.forEach(x => g.set(x.id, JSON.stringify({ name: x.name, color: x.color, parentId: x.parentId || null })));
+  return { tracks: t, genres: g, mappings: JSON.stringify(genreMappings) };
+}
+
+function taggedCount() {
+  return Object.values(tags).filter(a => a && a.length).length;
 }
 
 function hasLocalData() {
-  return genres.length > 0 || Object.keys(tags).length > 0 || Object.keys(trackMeta).length > 0;
+  return genres.length > 0 || taggedCount() > 0 || Object.keys(trackMeta).length > 0;
 }
 
 function scheduleSync() {
-  if (_applyingRemote) return;
-  const h = hashStr(JSON.stringify(syncPayload()));
-  if (h === localStorage.getItem(K_SYNC_HASH)) return;
-  localStorage.setItem(K_LOCAL_CHANGED, String(Date.now()));
-  if (!syncUser) return;
+  if (_applyingRemote || !syncUser || !_snap) return;
+  _editSeq++;
   setSyncStatus('saving');
   clearTimeout(_syncTimer);
-  _syncTimer = setTimeout(() => { _syncTimer = null; pushSync(); }, 2000);
+  _syncTimer = setTimeout(() => { _syncTimer = null; pushSync(); }, 1000);
 }
 
-const K_REMOTE_COUNT = 'objectsort_sync_remote_count';
-let _pulledOnce = false;
-
-// Rough size of a save: tracks with tags plus tracks with year/country/energy.
-function saveCount(d) {
-  const tagged = Object.values(d.tags || {}).filter(a => a && a.length).length;
-  const meta = Object.values(d.trackMeta || {}).filter(m => m && (m.year || m.energy || (m.countries && m.countries.length))).length;
-  return tagged + meta;
+function chunk(arr, n) {
+  const out = [];
+  for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n));
+  return out;
 }
-function isBigLoss(from, to) { return from - to >= 10 && to < from * 0.95; }
 
+// Writes only what differs from _snap. Returns true when the cloud is up to date.
 async function pushSync() {
-  if (!sb || !syncUser) return;
-  if (!_pulledOnce) { pullSync(); return; }
-  if (_pushing) { _pushAgain = true; return; }
-  const payload = syncPayload();
-  const localCount = saveCount(payload);
-  const remoteCount = Number(localStorage.getItem(K_REMOTE_COUNT) || 0);
-  if (isBigLoss(remoteCount, localCount) && !confirm(
-    `This device has less tagging data (${localCount}) than your cloud save (${remoteCount}).\n\n` +
-    `OK: upload anyway and replace the cloud save.\nCancel: keep the cloud save and load it here.`
-  )) { await loadCloudSave(); return; }
+  if (!sb || !syncUser || !_snap) return false;
+  if (_pushing) { _pushAgain = true; return false; }
   _pushing = true;
+  const cur = takeSnapshot();
+  const now = new Date().toISOString();
+  const uid = syncUser.id;
+  const trackRows = [], genreRows = [], genreDeletes = [];
+  cur.tracks.forEach((v, id) => {
+    if (_snap.tracks.get(id) !== v) trackRows.push({ user_id: uid, track_id: id, ...JSON.parse(v), updated_at: now });
+  });
+  _snap.tracks.forEach((v, id) => {
+    if (!cur.tracks.has(id)) trackRows.push({ user_id: uid, track_id: id, tags: [], meta: {}, flagged: false, removed: false, updated_at: now });
+  });
+  cur.genres.forEach((v, id) => {
+    if (_snap.genres.get(id) !== v) {
+      const g = JSON.parse(v);
+      genreRows.push({ user_id: uid, id, name: g.name, color: g.color, parent_id: g.parentId, updated_at: now });
+    }
+  });
+  _snap.genres.forEach((v, id) => { if (!cur.genres.has(id)) genreDeletes.push(id); });
+  const mappingsChanged = cur.mappings !== _snap.mappings;
+
+  if (!trackRows.length && !genreRows.length && !genreDeletes.length && !mappingsChanged) {
+    _pushing = false; setSyncStatus('synced'); return true;
+  }
   setSyncStatus('saving');
-  const h = hashStr(JSON.stringify(payload));
+  let ok = true;
   try {
-    const { data, error } = await sb.from('saves')
-      .upsert({ user_id: syncUser.id, data: payload, updated_at: new Date().toISOString() })
-      .select('updated_at').single();
-    if (error) throw error;
-    localStorage.setItem(K_SYNC_HASH, h);
-    localStorage.setItem(K_SYNC_REMOTE_AT, data.updated_at);
-    localStorage.setItem(K_REMOTE_COUNT, String(localCount));
-    if (hashStr(JSON.stringify(syncPayload())) === h) localStorage.removeItem(K_LOCAL_CHANGED);
-    else _pushAgain = true;
+    if (genreRows.length) { const { error } = await sb.from('genres').upsert(genreRows); if (error) throw error; }
+    for (const part of chunk(trackRows, 500)) {
+      const { error } = await sb.from('track_data').upsert(part); if (error) throw error;
+    }
+    if (genreDeletes.length) { const { error } = await sb.from('genres').delete().in('id', genreDeletes); if (error) throw error; }
+    if (mappingsChanged) {
+      const { error } = await sb.from('user_settings').upsert({ user_id: uid, genre_mappings: genreMappings, updated_at: now });
+      if (error) throw error;
+    }
+    _snap = cur;
     setSyncStatus('synced');
   } catch (e) {
-    console.error('[sync] push failed:', e);
+    ok = false;
+    console.error('[sync] save failed:', e);
     setSyncStatus(navigator.onLine ? 'error' : 'offline', e.message || String(e));
   }
   _pushing = false;
-  if (_pushAgain) { _pushAgain = false; pushSync(); }
+  if (_pushAgain) { _pushAgain = false; return pushSync(); }
+  return ok;
 }
 
-async function fetchCloudSave() {
-  const { data: row, error } = await sb.from('saves').select('data, updated_at').maybeSingle();
-  if (error) throw error;
-  return row;
+async function fetchAll(table, columns) {
+  const rows = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await sb.from(table).select(columns).range(from, from + 999);
+    if (error) throw error;
+    rows.push(...data);
+    if (data.length < 1000) return rows;
+  }
 }
 
-async function loadCloudSave() {
+// Loads the cloud save and makes it this device's data. Unsaved local edits are written first.
+async function pullSync() {
+  if (!sb || !syncUser) return;
+  if (_syncTimer) { clearTimeout(_syncTimer); _syncTimer = null; }
+  if (_snap && !(await pushSync())) return;
+  const seq = _editSeq;
+  _lastPull = Date.now();
   try {
-    const row = await fetchCloudSave();
-    if (row) applyRemoteSave(row);
+    const [genreRows, trackRows, settings] = await Promise.all([
+      fetchAll('genres', 'id, name, color, parent_id'),
+      fetchAll('track_data', 'track_id, tags, meta, flagged, removed'),
+      sb.from('user_settings').select('genre_mappings').maybeSingle().then(r => { if (r.error) throw r.error; return r.data; })
+    ]);
+    if (seq !== _editSeq) { scheduleSync(); return; }
+
+    if (!genreRows.length && !trackRows.length && !settings) {
+      if (!hasLocalData()) { _snap = takeSnapshot(); setSyncStatus('synced'); return; }
+      if (!confirm(`Your cloud save is empty.\n\nUpload this device's tags (${taggedCount()} tagged songs) to start it?`)) {
+        setSyncStatus('error', 'Cloud save is empty. Upload was declined.');
+        return;
+      }
+      _snap = { tracks: new Map(), genres: new Map(), mappings: '{}' };
+      await pushSync();
+      return;
+    }
+
+    _applyingRemote = true;
+    try {
+      genres = genreRows.map(r => ({ id: r.id, name: r.name, color: r.color, parentId: r.parent_id }));
+      tags = {}; trackMeta = {}; flagged = new Set(); removedIds = new Set();
+      trackRows.forEach(r => {
+        if (r.tags && r.tags.length) tags[r.track_id] = r.tags;
+        if (r.meta && Object.keys(r.meta).length) trackMeta[r.track_id] = r.meta;
+        if (r.flagged) flagged.add(r.track_id);
+        if (r.removed) removedIds.add(r.track_id);
+      });
+      genreMappings = settings?.genre_mappings || {};
+      tracks = tracks.filter(t => !removedIds.has(t.id));
+      colorIdx = genres.length % COLORS.length;
+      saveData();
+    } finally {
+      _applyingRemote = false;
+    }
+    _snap = takeSnapshot();
+    renderGenreTree(); renderParentSelect(); renderSongList(); updateStats();
+    if (selectedTrackId) renderCurrentTags();
+    setSyncStatus('synced');
   } catch (e) {
     console.error('[sync] load failed:', e);
     setSyncStatus(navigator.onLine ? 'error' : 'offline', e.message || String(e));
   }
-}
-
-// Replaces local data with the cloud save, asking first if that would drop a lot of tagging.
-async function applyRemoteSafely(row) {
-  const localCount = saveCount(syncPayload());
-  const cloudCount = saveCount(row.data || {});
-  if (isBigLoss(localCount, cloudCount)) {
-    const useCloud = confirm(
-      `Your cloud save has less tagging data (${cloudCount}) than this device (${localCount}).\n\n` +
-      `OK: use the cloud save. This device's data is downloaded as a backup file first.\n` +
-      `Cancel: keep this device's data and upload it to the cloud.`
-    );
-    if (!useCloud) { localStorage.setItem(K_REMOTE_COUNT, '0'); await pushSync(); return; }
-    downloadBackup();
-  }
-  applyRemoteSave(row);
-}
-
-async function pullSync() {
-  if (!sb || !syncUser || _syncTimer || _pushing) return;
-  try {
-    const row = await fetchCloudSave();
-    _pulledOnce = true;
-    const localChanged = localStorage.getItem(K_LOCAL_CHANGED);
-    const lastRemote = localStorage.getItem(K_SYNC_REMOTE_AT);
-    if (!row) {
-      if (hasLocalData()) await pushSync(); else setSyncStatus('synced');
-      return;
-    }
-    localStorage.setItem(K_REMOTE_COUNT, String(saveCount(row.data || {})));
-    if (row.updated_at === lastRemote) {
-      if (localChanged) await pushSync(); else setSyncStatus('synced');
-      return;
-    }
-    if (!hasLocalData()) { applyRemoteSave(row); return; }
-    if (!localChanged) { await applyRemoteSafely(row); return; }
-    if (!lastRemote) {
-      const useCloud = confirm(
-        `Both this device and your cloud save (updated ${new Date(row.updated_at).toLocaleString()}) have tags.\n` +
-        `This device: ${saveCount(syncPayload())} · Cloud: ${saveCount(row.data || {})}\n\n` +
-        `OK: use the cloud save. This device's data is downloaded as a backup file first.\n` +
-        `Cancel: keep this device's data and replace the cloud save.`
-      );
-      if (useCloud) { downloadBackup(); applyRemoteSave(row); } else await pushSync();
-      return;
-    }
-    if (Date.parse(row.updated_at) > Number(localChanged)) await applyRemoteSafely(row);
-    else await pushSync();
-  } catch (e) {
-    console.error('[sync] pull failed:', e);
-    setSyncStatus(navigator.onLine ? 'error' : 'offline', e.message || String(e));
-  }
-}
-
-function applyRemoteSave(row) {
-  const d = row.data || {};
-  _applyingRemote = true;
-  try {
-    genres = d.genres || [];
-    tags = d.tags || {};
-    genreMappings = d.genreMappings || {};
-    trackMeta = d.trackMeta || {};
-    flagged = new Set(d.flagged || []);
-    removedIds = new Set(d.removed || []);
-    unavailableIds = new Set(d.unavailable || []);
-    takenDownIds = new Set(d.takenDown || []);
-    tracks = tracks.filter(t => !removedIds.has(t.id));
-    colorIdx = genres.length % COLORS.length;
-    saveData();
-  } finally {
-    _applyingRemote = false;
-  }
-  localStorage.setItem(K_SYNC_HASH, hashStr(JSON.stringify(syncPayload())));
-  localStorage.setItem(K_SYNC_REMOTE_AT, row.updated_at);
-  localStorage.setItem(K_REMOTE_COUNT, String(saveCount(d)));
-  localStorage.removeItem(K_LOCAL_CHANGED);
-  renderGenreTree(); renderParentSelect(); renderSongList(); updateStats();
-  if (selectedTrackId) renderCurrentTags();
-  setSyncStatus('synced');
 }
 
 async function initSync() {
@@ -199,10 +182,10 @@ async function initSync() {
       const wasSignedIn = !!syncUser;
       syncUser = session?.user || null;
       if (event === 'SIGNED_IN' && !wasSignedIn) setTimeout(pullSync, 0);
-      if (!syncUser) setSyncStatus('off');
+      if (!syncUser) { _snap = null; setSyncStatus('off'); }
       renderSyncModal();
     });
-    if (syncUser) await pullSync(); else setSyncStatus('off');
+    if (syncUser) { setSyncStatus('saving'); await pullSync(); } else setSyncStatus('off');
   } catch (e) {
     console.error('[sync] init failed:', e);
     setSyncStatus('error', e.message || String(e));
@@ -211,16 +194,13 @@ async function initSync() {
 
 document.addEventListener('visibilitychange', () => {
   if (!syncUser) return;
-  if (document.visibilityState === 'hidden' && _syncTimer) {
-    clearTimeout(_syncTimer); _syncTimer = null; pushSync();
-  } else if (document.visibilityState === 'visible') {
+  if (document.visibilityState === 'hidden') {
+    if (_syncTimer) { clearTimeout(_syncTimer); _syncTimer = null; pushSync(); }
+  } else if (Date.now() - _lastPull > 30000) {
     pullSync();
   }
 });
-window.addEventListener('online', () => {
-  if (!syncUser) return;
-  if (localStorage.getItem(K_LOCAL_CHANGED)) pushSync(); else pullSync();
-});
+window.addEventListener('online', () => { if (syncUser) pullSync(); });
 
 // ── SYNC UI ──
 function setSyncStatus(state, detail = '') {
@@ -275,18 +255,16 @@ function renderSyncModal() {
     body.append(note, input, btn, msg, codeRow);
     return;
   }
-  const labels = { saving: 'Saving…', synced: 'All changes synced', error: 'Last sync failed: ' + _syncDetail, offline: 'Offline. Changes will sync when you reconnect.' };
+  const labels = { saving: 'Saving…', synced: 'All changes saved to the cloud', error: 'Last sync failed: ' + _syncDetail, offline: 'Offline. Changes will save when you reconnect, as long as objectsort stays open.' };
   note.innerHTML = '';
   const who = document.createElement('div'); who.textContent = 'Signed in as ' + syncUser.email;
   const state = document.createElement('div'); state.style.marginTop = '0.3rem';
   state.textContent = labels[_syncState] || '';
-  const last = localStorage.getItem(K_SYNC_REMOTE_AT);
-  if (last && _syncState === 'synced') state.textContent += ' · ' + new Date(last).toLocaleString();
   note.append(who, state);
   const syncBtn = document.createElement('button');
   syncBtn.className = 'btn-outline btn-sm'; syncBtn.style.cssText = 'width:100%;margin-bottom:0.4rem';
-  syncBtn.textContent = 'Sync now';
-  syncBtn.onclick = () => localStorage.getItem(K_LOCAL_CHANGED) ? pushSync() : pullSync();
+  syncBtn.textContent = 'Refresh from cloud';
+  syncBtn.onclick = pullSync;
   const outBtn = document.createElement('button');
   outBtn.className = 'btn-outline btn-sm'; outBtn.style.cssText = 'width:100%';
   outBtn.textContent = 'Sign out of sync'; outBtn.onclick = signOutSync;
@@ -317,12 +295,10 @@ async function verifySyncCode() {
 }
 
 async function signOutSync() {
+  if (_syncTimer) { clearTimeout(_syncTimer); _syncTimer = null; await pushSync(); }
   await sb.auth.signOut();
   syncUser = null;
-  _pulledOnce = false;
-  localStorage.removeItem(K_SYNC_HASH);
-  localStorage.removeItem(K_SYNC_REMOTE_AT);
-  localStorage.removeItem(K_REMOTE_COUNT);
+  _snap = null;
   setSyncStatus('off');
 }
 
