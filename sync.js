@@ -205,7 +205,16 @@ function renderSyncModal() {
     btn.className = 'btn-green btn-sm btn-full'; btn.textContent = 'Send sign-in link'; btn.onclick = sendSyncLink;
     const msg = document.createElement('div');
     msg.id = 'sync-msg'; msg.style.cssText = 'font-size:0.7rem;margin-top:0.5rem;color:#888';
-    body.append(note, input, btn, msg);
+    const codeRow = document.createElement('div');
+    codeRow.id = 'sync-code-row'; codeRow.style.cssText = 'display:none;margin-top:0.8rem';
+    const code = document.createElement('input');
+    code.id = 'sync-code'; code.inputMode = 'numeric'; code.autocomplete = 'one-time-code'; code.placeholder = 'Code from email';
+    code.style.cssText = input.style.cssText + ';letter-spacing:0.2em;text-align:center';
+    code.onkeydown = e => { if (e.key === 'Enter') verifySyncCode(); };
+    const verifyBtn = document.createElement('button');
+    verifyBtn.className = 'btn-outline btn-sm btn-full'; verifyBtn.textContent = 'Sign in with code'; verifyBtn.onclick = verifySyncCode;
+    codeRow.append(code, verifyBtn);
+    body.append(note, input, btn, msg, codeRow);
     return;
   }
   const labels = { saving: 'Saving…', synced: 'All changes synced', error: 'Last sync failed: ' + _syncDetail, offline: 'Offline. Changes will sync when you reconnect.' };
@@ -234,7 +243,19 @@ async function sendSyncLink() {
   const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname } });
   if (error) { msg.style.color = '#e74c3c'; msg.textContent = error.message; return; }
   msg.style.color = '#f59e0b';
-  msg.textContent = 'Check your email and open the link in this browser.';
+  msg.textContent = 'Check your email. Enter the code below, or open the link in this browser.';
+  document.getElementById('sync-code-row').style.display = 'block';
+  document.getElementById('sync-code').focus();
+}
+
+async function verifySyncCode() {
+  const email = document.getElementById('sync-email')?.value.trim();
+  const token = document.getElementById('sync-code')?.value.replace(/\s/g, '');
+  const msg = document.getElementById('sync-msg');
+  if (!email || !token) return;
+  msg.style.color = '#888'; msg.textContent = 'Signing in…';
+  const { error } = await sb.auth.verifyOtp({ email, token, type: 'email' });
+  if (error) { msg.style.color = '#e74c3c'; msg.textContent = error.message; }
 }
 
 async function signOutSync() {
