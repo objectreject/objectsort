@@ -2146,6 +2146,7 @@ async function exportFilteredPlaylist() {
 }
 
 function downloadBackup() {
+  localStorage.setItem('objectsort_backup_dismissed', String(Date.now()));
   const backup = {
     version: 1,
     exportedAt: new Date().toISOString(),
@@ -2453,11 +2454,9 @@ function initResizeHandles() {
 }
 
 function checkBackupReminder() {
-  const count = parseInt(localStorage.getItem('objectsort_session_count') || '0') + 1;
-  localStorage.setItem('objectsort_session_count', String(count));
-  const lastDismissed = parseInt(localStorage.getItem('objectsort_backup_dismissed') || '0');
-  const daysSince = (Date.now() - lastDismissed) / (1000 * 60 * 60 * 24);
-  if (count % 5 === 0 || daysSince > 7) {
+  const last = parseInt(localStorage.getItem('objectsort_backup_dismissed') || '0');
+  if (!last) { localStorage.setItem('objectsort_backup_dismissed', String(Date.now())); return; }
+  if ((Date.now() - last) / (1000 * 60 * 60 * 24) > 30) {
     document.getElementById('backup-banner').style.display = 'flex';
   }
 }
