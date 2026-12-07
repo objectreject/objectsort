@@ -3,7 +3,7 @@ body { font-family: system-ui, sans-serif; background: #111; color: #eee; height
 
 /* SETUP */
 #setup { display: flex; align-items: center; justify-content: center; height: 100vh; }
-.setup-box { background: #1a1a1a; border: 1px solid #333; border-radius: 10px; padding: 2rem; width: 420px; }
+.setup-box { background: #1a1a1a; border: 1px solid #333; border-radius: 10px; padding: 2rem; width: 420px; max-width: calc(100vw - 32px); }
 .setup-box h1 { font-size: 1.4rem; margin-bottom: 0.25rem; }
 .setup-box p { color: #888; font-size: 0.8rem; margin-bottom: 1.5rem; line-height: 1.6; }
 .setup-box label { display: block; font-size: 0.75rem; color: #888; margin-bottom: 0.3rem; text-transform: uppercase; letter-spacing: 1px; }

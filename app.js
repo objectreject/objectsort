@@ -1,6 +1,6 @@
 // ── STATE ──
 const LASTFM_API_KEY = 'd76a3e138b7658d964689fd90d52f86d';
-let CLIENT_ID = '';
+const CLIENT_ID = 'fccc7c66c1c146f18f2ff1d3d8717dc5';
 let ACCESS_TOKEN = '';
 let tracks = [];
 let genres = [];
@@ -174,9 +174,6 @@ async function generatePKCE() {
 }
 
 async function startAuth() {
-  CLIENT_ID = document.getElementById('client-id-input').value.trim();
-  if (!CLIENT_ID) return alert('Please enter your Client ID');
-  localStorage.setItem('objectsort_client_id', CLIENT_ID);
   const { verifier, challenge } = await generatePKCE();
   localStorage.setItem('objectsort_pkce_verifier', verifier);
   const redirectUri = location.origin + location.pathname;
@@ -245,13 +242,9 @@ function logout() {
 async function checkAuth() {
   const params = new URLSearchParams(location.search);
   const code = params.get('code');
-  const clientId = localStorage.getItem('objectsort_client_id');
-  if (!clientId) return false;
-  CLIENT_ID = clientId;
   if (code) { history.replaceState(null,'',location.pathname); return await exchangeCode(code); }
   const token = localStorage.getItem('objectsort_token');
   if (token) { ACCESS_TOKEN = token; await ensureValidToken(); return !!ACCESS_TOKEN; }
-  if (clientId) document.getElementById('client-id-input').value = clientId;
   return false;
 }
 
