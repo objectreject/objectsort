@@ -111,6 +111,7 @@ function saveData() {
   localStorage.setItem('objectsort_unavailable', JSON.stringify([...unavailableIds]));
   localStorage.setItem('objectsort_takendown', JSON.stringify([...takenDownIds]));
   if (ACCESS_TOKEN) localStorage.setItem('objectsort_token', ACCESS_TOKEN);
+  scheduleSync();
 }
 
 function loadData() {
@@ -2397,7 +2398,9 @@ async function init() {
     document.getElementById('app').style.display = 'flex';
     initResizeHandles();
     initFilterDragDrop();
-    renderGenreTree(); renderParentSelect(); await loadTracks();
+    renderGenreTree(); renderParentSelect();
+    await initSync();
+    await loadTracks();
     checkBackupReminder();
   }
 }

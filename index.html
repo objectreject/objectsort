@@ -48,6 +48,7 @@
       <div id="hamburger-menu">
         <button class="hmenu-item" onclick="showBackupModal();closeHamburgerMenu()">Backup</button>
         <button class="hmenu-item" onclick="showUnstreamableModal();closeHamburgerMenu()">Unstreamable</button>
+        <button class="hmenu-item" onclick="showSyncModal();closeHamburgerMenu()">Sync</button>
         <hr class="hmenu-sep">
         <button class="hmenu-item danger" onclick="logout()">Logout</button>
       </div>
@@ -257,11 +258,23 @@
     <div id="status-loading-bar" style="position:absolute;top:0;left:0;height:2px;background:#f59e0b;width:0%;transition:width 0.3s;pointer-events:none"></div>
     <span id="status-msg">Ready</span>
     <div style="display:flex;align-items:center;gap:0.6rem">
+      <span id="sync-status" onclick="showSyncModal()" style="font-size:0.72rem;color:#444;cursor:pointer"></span>
       <span id="status-user" style="font-size:0.72rem;color:#444"></span>
       <button id="export-filter-btn" onclick="exportFilteredPlaylist()"
         style="display:none;background:#f59e0b;border:none;border-radius:6px;color:#000;font-size:0.75rem;font-weight:700;cursor:pointer;padding:0.3rem 0.8rem;font-family:inherit;transition:background 0.15s"
         onmouseover="this.style.background='#fbbf24'" onmouseout="this.style.background='#f59e0b'">↗ Export Filtered View</button>
     </div>
+  </div>
+</div>
+
+<!-- SYNC MODAL -->
+<div id="sync-modal">
+  <div class="modal-box">
+    <div class="modal-head">
+      <strong style="font-size:0.9rem">Cloud Sync</strong>
+      <button class="btn-outline btn-sm" onclick="hideSyncModal()">✕</button>
+    </div>
+    <div id="sync-body"></div>
   </div>
 </div>
 
@@ -316,6 +329,8 @@
 
 <audio id="audio-player" preload="none"></audio>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.js"></script>
+<script src="sync.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
