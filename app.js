@@ -314,14 +314,29 @@ async function checkAuth() {
 }
 
 // ── API ──
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// Retries when Spotify rate-limits (429) or the connection drops.
+async function spotifyFetch(url, opts) {
+  for (let attempt = 0; ; attempt++) {
+    let res;
+    try { res = await fetch(url, opts); }
+    catch (e) { if (attempt >= 3) throw e; await sleep(2000 * (attempt + 1)); continue; }
+    if (res.status !== 429 || attempt >= 5) return res;
+    const wait = Math.min(parseInt(res.headers.get('Retry-After') || '2', 10), 60);
+    setStatus(`Spotify asked to slow down, retrying in ${wait}s…`);
+    await sleep(wait * 1000);
+  }
+}
+
 async function api(path, method='GET', body=null) {
   await ensureValidToken();
   const opts = { method, headers: { Authorization: 'Bearer ' + ACCESS_TOKEN, 'Content-Type': 'application/json' } };
   if (body) opts.body = JSON.stringify(body);
-  const res = await fetch('https://api.spotify.com/v1' + path, opts);
+  const res = await spotifyFetch('https://api.spotify.com/v1' + path, opts);
   if (res.status === 401) {
     if (!await refreshAccessToken()) { logout(); return null; }
-    const retry = await fetch('https://api.spotify.com/v1' + path,
+    const retry = await spotifyFetch('https://api.spotify.com/v1' + path,
       { ...opts, headers: { Authorization: 'Bearer ' + ACCESS_TOKEN, 'Content-Type': 'application/json' } });
     if (!retry.ok) throw new Error(await retry.text());
     if (retry.status === 204) return null;
@@ -406,8 +421,11 @@ async function loadMoreTracks(reset=false) {
   tracks.forEach(t => { if (t.addedAt) addedAtMap[t.addedAt] = t; });
   if (reset) { tracks = []; currentOffset = 0; unavailableIds = new Set(); }
   updateLibraryBar();
+  let loadError = null;
   while (true) {
-    const data = await api(`/me/tracks?limit=50&offset=${currentOffset}&market=from_token`);
+    let data;
+    try { data = await api(`/me/tracks?limit=50&offset=${currentOffset}&market=from_token`); }
+    catch (e) { console.error('[load] paused:', e); loadError = e; break; }
     if (!data || !data.items || data.items.length === 0) break;
     totalTracks = data.total;
     for (const item of data.items) {
@@ -431,7 +449,9 @@ async function loadMoreTracks(reset=false) {
   isLoading = false;
   setProgress(100);
   setTimeout(() => setProgress(0), 500);
-  setStatus(`All ${tracks.length.toLocaleString()} tracks loaded`);
+  setStatus(loadError
+    ? `Loading paused at ${currentOffset.toLocaleString()} of ${totalTracks.toLocaleString()}. Reopen objectsort to continue.`
+    : `All ${tracks.length.toLocaleString()} tracks loaded`);
   saveData(); renderSongList(); updateStats(); startStatTicker();
   if (document.getElementById('unstreamable-modal')?.classList.contains('open')) renderUnstreamableList();
 }
