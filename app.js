@@ -97,33 +97,94 @@ const COLORS = [
 let colorIdx = 0;
 
 // ── PERSISTENCE ──
+// The track list lives in IndexedDB; localStorage is too small for large libraries on iOS Safari.
+let _idb = null;
+function idbOpen() {
+  if (!_idb) _idb = new Promise((resolve, reject) => {
+    const req = indexedDB.open('objectsort', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('kv');
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  return _idb;
+}
+async function idbGet(key) {
+  const db = await idbOpen();
+  return new Promise((resolve, reject) => {
+    const req = db.transaction('kv').objectStore('kv').get(key);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function idbSet(key, value) {
+  const db = await idbOpen();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('kv', 'readwrite');
+    tx.objectStore('kv').put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+let _tracksSaveTimer = null;
+function persistTracks() {
+  clearTimeout(_tracksSaveTimer);
+  _tracksSaveTimer = setTimeout(flushTracks, 300);
+}
+function flushTracks() {
+  clearTimeout(_tracksSaveTimer); _tracksSaveTimer = null;
+  idbSet('tracks', tracks).catch(e => console.error('[storage] track list save failed:', e));
+}
+window.addEventListener('pagehide', () => { if (_tracksSaveTimer) flushTracks(); });
+
+async function loadTracksCache() {
+  try {
+    const legacy = localStorage.getItem('objectsort_tracks');
+    if (legacy) {
+      tracks = JSON.parse(legacy);
+      await idbSet('tracks', tracks);
+      localStorage.removeItem('objectsort_tracks');
+    } else {
+      tracks = (await idbGet('tracks')) || [];
+    }
+  } catch (e) { console.error('[storage] track list load failed:', e); }
+  if (!tracks.length) currentOffset = 0;
+}
+
+let _storageWarned = false;
+function lsSet(key, value) {
+  try { localStorage.setItem(key, value); }
+  catch (e) {
+    console.error('[storage] could not save', key, e);
+    if (!_storageWarned) { _storageWarned = true; setStatus('Browser storage is full: some changes were not saved on this device'); }
+  }
+}
+
 function saveData() {
   invalidateGenreCounts();
-  localStorage.setItem('objectsort_genres', JSON.stringify(genres));
-  localStorage.setItem('objectsort_tags', JSON.stringify(tags));
-  localStorage.setItem('objectsort_tracks', JSON.stringify(tracks));
-  localStorage.setItem('objectsort_offset', String(currentOffset));
-  localStorage.setItem('objectsort_total', String(totalTracks));
-  localStorage.setItem('objectsort_genre_mappings', JSON.stringify(genreMappings));
-  localStorage.setItem('objectsort_track_meta', JSON.stringify(trackMeta));
-  localStorage.setItem('objectsort_flagged', JSON.stringify([...flagged]));
-  localStorage.setItem('objectsort_removed', JSON.stringify([...removedIds]));
-  localStorage.setItem('objectsort_unavailable', JSON.stringify([...unavailableIds]));
-  localStorage.setItem('objectsort_takendown', JSON.stringify([...takenDownIds]));
-  if (ACCESS_TOKEN) localStorage.setItem('objectsort_token', ACCESS_TOKEN);
+  lsSet('objectsort_genres', JSON.stringify(genres));
+  lsSet('objectsort_tags', JSON.stringify(tags));
+  lsSet('objectsort_offset', String(currentOffset));
+  lsSet('objectsort_total', String(totalTracks));
+  lsSet('objectsort_genre_mappings', JSON.stringify(genreMappings));
+  lsSet('objectsort_track_meta', JSON.stringify(trackMeta));
+  lsSet('objectsort_flagged', JSON.stringify([...flagged]));
+  lsSet('objectsort_removed', JSON.stringify([...removedIds]));
+  lsSet('objectsort_unavailable', JSON.stringify([...unavailableIds]));
+  lsSet('objectsort_takendown', JSON.stringify([...takenDownIds]));
+  if (ACCESS_TOKEN) lsSet('objectsort_token', ACCESS_TOKEN);
+  persistTracks();
   scheduleSync();
 }
 
 function loadData() {
   const g = localStorage.getItem('objectsort_genres');
   const t = localStorage.getItem('objectsort_tags');
-  const tr = localStorage.getItem('objectsort_tracks');
   const off = localStorage.getItem('objectsort_offset');
   const tot = localStorage.getItem('objectsort_total');
   const gm = localStorage.getItem('objectsort_genre_mappings');
   if (g) genres = JSON.parse(g);
   if (t) tags = JSON.parse(t);
-  if (tr) { try { tracks = JSON.parse(tr); } catch(e) {} }
   if (off) currentOffset = parseInt(off, 10);
   if (tot) totalTracks = parseInt(tot, 10);
   if (gm) { try { genreMappings = JSON.parse(gm); } catch(e) {} }
@@ -2390,6 +2451,7 @@ async function init() {
   const uriEl = document.getElementById('redirect-uri-display');
   if (uriEl) uriEl.textContent = location.origin + location.pathname;
   loadData();
+  await loadTracksCache();
   if (await checkAuth()) {
     document.getElementById('setup').style.display = 'none';
     document.getElementById('app').style.display = 'flex';
