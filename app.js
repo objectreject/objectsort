@@ -722,7 +722,11 @@ function buildSongRow(t, idx) {
   row.className = 'song-row' + (selectedTrackId === t.id ? ' active' : '') + (isBulk ? ' bulk-selected' : '') + (isUnavailable ? ' unavailable' : '');
   row.style.top = (idx * ROW_H) + 'px';
   row.dataset.trackId = t.id;
-  row.onclick = (e) => { if (e.ctrlKey || e.metaKey) { toggleBulkSelect(t.id); return; } selectTrack(t.id); };
+  row.onclick = (e) => {
+    if (e.ctrlKey || e.metaKey) { toggleBulkSelect(t.id); return; }
+    selectTrack(t.id);
+    if (isMobile()) openMobileDetail(t.id);
+  };
   row.oncontextmenu = (e) => { e.preventDefault(); toggleBulkSelect(t.id); };
   const img = document.createElement('img'); img.className = 'song-art'; img.src = t.art; img.loading = 'lazy';
   const info = document.createElement('div'); info.className = 'song-info';
@@ -2374,6 +2378,71 @@ document.addEventListener('keydown', e => {
     else if (rowBot > list.scrollTop + list.clientHeight) list.scrollTop = rowBot - list.clientHeight;
   }
 });
+
+// ── PHONE ──
+const isMobile = () => window.matchMedia('(max-width: 700px)').matches;
+
+function toggleMobileFilters() { document.body.classList.toggle('m-filters-open'); }
+function closeMobileFilters() { document.body.classList.remove('m-filters-open'); }
+
+function openMobileDetail(id) {
+  const visible = getVisibleTracks();
+  id = id || selectedTrackId || visible[0]?.id;
+  if (!id) return;
+  if (id !== selectedTrackId) selectTrack(id);
+  document.body.classList.add('m-detail-open');
+  updateMobilePos();
+  showTagBubble();
+}
+
+function closeMobileDetail() {
+  document.body.classList.remove('m-detail-open');
+  hideTagBubble();
+  stopAudio();
+  renderSongList();
+  jumpToSelected();
+}
+
+function updateMobilePos() {
+  const visible = getVisibleTracks();
+  const i = visible.findIndex(t => t.id === selectedTrackId);
+  document.getElementById('m-pos').textContent = i >= 0 ? `#${(i + 1).toLocaleString()} of ${visible.length.toLocaleString()}` : '';
+}
+
+function mobileStep(dir) {
+  const visible = getVisibleTracks();
+  const next = visible[visible.findIndex(t => t.id === selectedTrackId) + dir];
+  if (!next) return;
+  hideTagDropdown();
+  document.getElementById('tag-input').blur();
+  selectTrack(next.id);
+  updateMobilePos();
+  const content = document.querySelector('.right-panel .panel-content');
+  content.scrollTop = 0;
+  content.classList.remove('m-next', 'm-prev');
+  void content.offsetWidth;
+  content.classList.add(dir > 0 ? 'm-next' : 'm-prev');
+}
+
+// Swipe right for the next song, left for the previous one.
+(() => {
+  const panel = document.querySelector('.right-panel');
+  let sx = 0, sy = 0, st = 0, tracking = false;
+  panel.addEventListener('touchstart', e => {
+    const t = e.touches[0];
+    tracking = document.body.classList.contains('m-detail-open') && e.touches.length === 1
+      && t.clientX > 24 && t.clientX < window.innerWidth - 24
+      && !e.target.closest('input, #energy-selector, #audio-progress');
+    sx = t.clientX; sy = t.clientY; st = Date.now();
+  }, { passive: true });
+  panel.addEventListener('touchend', e => {
+    if (!tracking) return;
+    tracking = false;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - sx, dy = t.clientY - sy;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5 && Date.now() - st < 700) mobileStep(dx > 0 ? 1 : -1);
+  }, { passive: true });
+})();
 
 // ── FILTER SECTION DRAG AND DROP ──
 function initFilterDragDrop() {
